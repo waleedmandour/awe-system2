@@ -15,6 +15,7 @@
  * The private key MUST be kept secret. Never commit it to version control.
  */
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- standalone CommonJS utility script; package.json has no "type": "module", so ESM import would break `node scripts/generate-lti-keys.js`
 const { generateKeyPairSync } = require('crypto');
 
 console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
