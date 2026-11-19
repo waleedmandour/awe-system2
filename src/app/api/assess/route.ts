@@ -1094,14 +1094,18 @@ SCORING INSTRUCTIONS:
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
-// Model tier groups — gemini-2.5-flash-lite removed due to known structured-output
-// and instruction-following inconsistencies (see discuss.ai.google.dev #102367, #101331).
+// Model tier groups — migrated to Gemini 3.8 Flash (primary) + Gemini 3.6 Flash
+// (fallback) in November 2026: the Gemini 2.5 generation is retired — access is
+// restricted to accounts that used those models before (see the v1 migration
+// note in awe-system src/lib/config.ts). Flash-Lite-class models stay excluded
+// due to known structured-output and instruction-following inconsistencies
+// (see discuss.ai.google.dev #102367, #101331).
 // Foundation essays are harder to evaluate (more OCR noise, L1 transfer, borderline cases),
-// so they get the stronger pro fallback. Credit writing is more structured, flash suffices.
+// so they get the stronger fallback tier. Credit writing is more structured, Flash suffices.
 // Vertex AI uses a single model with deterministic decoding + multi-call consensus.
-// Fallback to pro if flash is unavailable in the chosen region.
-const FOUNDATION_TIERS = ['gemini-2.5-flash', 'gemini-2.5-pro'];
-const CREDIT_TIERS = ['gemini-2.5-flash', 'gemini-2.5-pro'];
+// Fallback to 3.6 Flash if 3.8 Flash is unavailable in the chosen region.
+const FOUNDATION_TIERS = ['gemini-3.8-flash', 'gemini-3.6-flash'];
+const CREDIT_TIERS = ['gemini-3.8-flash', 'gemini-3.6-flash'];
 
 // Number of parallel consensus calls for deterministic scoring
 const CONSENSUS_CALLS = 3;
@@ -1396,7 +1400,16 @@ export async function POST(request: NextRequest) {
               maxOutputTokens: 8192,
               responseMimeType: 'application/json',
               responseSchema: currentSchema,
-              thinkingConfig: { thinkingBudget: 0 },
+              // Gemini 2.5 accepted thinkingBudget: 0 (thinking fully off);
+              // Gemini 3 models use thinking LEVELS instead and REJECT
+              // thinkingBudget — request 'low' explicitly (same pattern as the
+              // v1 assess route) so Flash tiers do not run long dynamic-thinking
+              // phases inside the serverless window.
+              ...(modelName.startsWith('gemini-2.5')
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : modelName.startsWith('gemini-3')
+                ? { thinkingConfig: { thinkingLevel: 'low' } as any }
+                : {}),
               safetySettings,
             },
           });

@@ -80,7 +80,7 @@ On Vertex AI and Vertex AI Express, the system applies:
 | `topK` | 1 | Single best token selected |
 | `topP` | 0 | No nucleus sampling |
 | `seed` | 42 | Reproducible randomness |
-| `thinkingBudget` | 0 | No extended reasoning |
+| `thinkingLevel` | `low` | Minimal extended reasoning — Gemini 3 uses thinking levels; `thinkingBudget: 0` is only accepted by the retired 2.5 generation |
 
 Additionally, **3 parallel consensus calls** are made with identical parameters. The median score per criterion is selected, and a confidence rating is assigned based on score spread across calls:
 
@@ -175,7 +175,7 @@ For report writing (LANC2146), the Task Response boundary checks include: **Are 
 
 #### Token Budget Impact
 
-The four approaches add approximately 1000–2000 tokens per prompt (depending on rubric type), which translates to approximately $0.0005–0.001 additional cost per assessment at current Gemini 2.5 Flash pricing — negligible for the accuracy improvement gained.
+The four approaches add approximately 1000–2000 tokens per prompt (depending on rubric type), which translates to approximately $0.001–0.002 additional cost per assessment at current Gemini 3.8 Flash pricing ($0.75 per 1M input tokens / $3.75 per 1M output tokens through December 31, 2026) — negligible for the accuracy improvement gained.
 
 ### Assessment Reports
 
@@ -197,8 +197,8 @@ Reports are generated server-side via the `/api/pdf/assessment` endpoint using t
 | Styling | Tailwind CSS 4, shadcn/ui |
 | State | Zustand (persisted to localStorage) |
 | AI/ML | Google Gemini via `@google/genai` SDK |
-| OCR | Gemini 2.5 Flash Vision |
-| Assessment | Gemini 2.5 Flash / Pro (tiered fallback) |
+| OCR | Gemini 3.8 Flash Vision |
+| Assessment | Gemini 3.8 Flash / 3.6 Flash (tiered fallback) |
 | Scoring | Deterministic TypeScript post-processing |
 | Auth | HMAC-SHA256 tokens via Web Crypto API |
 | Reports | docx (Word .docx generation) |
@@ -375,11 +375,11 @@ The app can be installed on mobile devices for a native-like experience:
 
 | Course Type | Primary Model | Fallback | Schema |
 |-------------|:-------------:|:--------:|:------:|
-| Foundation (FP0230, FP0340) | `gemini-2.5-flash` | `gemini-2.5-pro` | 0–6 scale |
-| Credit / LANC1070 / LANC2070 | `gemini-2.5-flash` | `gemini-2.5-pro` | 0–5 scale |
-| Summary (LANC2160) | `gemini-2.5-flash` | `gemini-2.5-pro` | 0–5 scale |
-| Synthesis (LANC2160) | `gemini-2.5-flash` | `gemini-2.5-pro` | 0–5 scale |
-| Report (LANC2146) | `gemini-2.5-flash` | `gemini-2.5-pro` | 0–5 scale |
+| Foundation (FP0230, FP0340) | `gemini-3.8-flash` | `gemini-3.6-flash` | 0–6 scale |
+| Credit / LANC1070 / LANC2070 | `gemini-3.8-flash` | `gemini-3.6-flash` | 0–5 scale |
+| Summary (LANC2160) | `gemini-3.8-flash` | `gemini-3.6-flash` | 0–5 scale |
+| Synthesis (LANC2160) | `gemini-3.8-flash` | `gemini-3.6-flash` | 0–5 scale |
+| Report (LANC2146) | `gemini-3.8-flash` | `gemini-3.6-flash` | 0–5 scale |
 
 ---
 

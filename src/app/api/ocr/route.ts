@@ -253,13 +253,16 @@ async function performGeminiOCR(images: { base64: string; mimeType: string }[], 
     const contents: any[] = [...imageParts, { text: prompt }];
 
     const result = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.8-flash',
       contents,
       config: {
         systemInstruction: 'You are an expert OCR system specialized in reading handwritten and printed text. Extract ALL text from images with the highest accuracy. When multiple images are provided, they are pages of the SAME document in order (page 1, page 2, etc.). You MUST combine the text from all pages in exact page order, preserving the logical flow — do NOT duplicate the overlapping text at page boundaries. Output ONLY the full combined extracted text with no additional commentary, no page markers, and no explanations.',
         temperature: 0.1,
         maxOutputTokens: 8192,
-        thinkingConfig: { thinkingBudget: 0 },
+        // No thinkingConfig on Gemini 3: the 3.x generation uses thinking
+        // LEVELS and rejects thinkingBudget: 0 (which only the retired 2.5
+        // generation accepted). Mirrors the v1 OCR route, which sends no
+        // thinking config on 3.x models.
         safetySettings,
       },
     });
