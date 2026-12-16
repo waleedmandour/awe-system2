@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, Type, HarmCategory, HarmBlockThreshold } from '@google/genai';
+import { createHash, randomUUID } from 'crypto';
+import { logEvaluationRun, isEvalLogEnabled } from '@/lib/eval-logger';
+import { RUBRIC_VERSION_ID } from '@/lib/prompt-version';
 
 // IMPORTANT: Vercel Hobby plan ($20/mo) allows maxDuration = 60.
 // On the FREE tier, Vercel caps serverless functions at 10 seconds regardless of this setting.
@@ -1112,6 +1115,18 @@ const CONSENSUS_CALLS = 3;
 // Fixed seed for best-effort determinism across calls
 const FIXED_SEED = 42;
 
+// ── Consensus aggregation mode (G10: true per-criterion median option) ──────
+// 'closest-total' (default, historical behaviour): keep the single full
+//   response whose TOTAL score is closest to the median total.
+// 'per-criterion-median': synthesize a consensus response whose score for
+//   EVERY criterion is the per-criterion median across the parallel calls
+//   (rounded to 0.5); textual fields (feedback/justifications) come from the
+//   member whose total is closest to the synthesized total. Downstream
+//   deterministic normalization (clamping, off-topic caps, floors) still runs
+//   on the synthesized scores, so all post-processing guarantees are kept.
+const CONSENSUS_MODE =
+  process.env.AWE_CONSENSUS_MODE === 'per-criterion-median' ? 'per-criterion-median' : 'closest-total';
+
 const safetySettings = [
   { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
   { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
@@ -1384,6 +1399,12 @@ export async function POST(request: NextRequest) {
       ? 'You are an expert, encouraging writing assessor for Foundation courses (FP0230, FP0340) at Sultan Qaboos University. CEFR A1 level. Score relative to A1 expectations — reward successful communication and only penalize impeding errors. Quote exact words as evidence for EVERY score.'
       : 'You are an expert writing assessment AI at Sultan Qaboos University. CEFR A2-B1 level. Quote exact words from the student essay as evidence. Justify every score against the rubric. List specific errors with quoted text.';
 
+    // ── Benchmark instrumentation (G8): token usage & latency capture ──
+    const promptHash = createHash('sha256').update(prompt).digest('hex').slice(0, 16);
+    const assessStartedAt = Date.now();
+    const usageAgg = { promptTokens: 0, outputTokens: 0, totalTokens: 0, calls: 0 };
+    let consensusMemberScores: Array<Record<string, any>> | null = null;
+
     // ── Single model call with retry + rate-limit handling ───────────────────
     async function callModel(modelName: string): Promise<any> {
       for (let rateLimitAttempt = 0; rateLimitAttempt < RATE_LIMIT_RETRIES; rateLimitAttempt++) {
@@ -1450,6 +1471,15 @@ export async function POST(request: NextRequest) {
             throw new Error('Response parsed but missing scores array.');
           }
 
+          // Accumulate token usage across all calls (consensus sums members).
+          const usageMeta = (result as any)?.usageMetadata;
+          if (usageMeta) {
+            usageAgg.promptTokens += Number(usageMeta.promptTokenCount) || 0;
+            usageAgg.outputTokens += Number(usageMeta.candidatesTokenCount) || 0;
+            usageAgg.totalTokens += Number(usageMeta.totalTokenCount) || 0;
+          }
+          usageAgg.calls += 1;
+
           return assessment;
         } catch (genError: any) {
           const errMsg = genError?.message || String(genError);
@@ -1511,10 +1541,18 @@ export async function POST(request: NextRequest) {
             assessment = successful[0];
             consensusConfidence = 'low';
             usedModelName = modelName;
+            consensusMemberScores = successful.map((r) => ({ total: Math.round(r.scores.reduce((sum: number, s: any) => sum + Number(s.score || 0), 0) * 2) / 2, aggregation: 'single-member', scores: r.scores.map((s: any) => ({ criterionName: s.criterionName, score: Number(s.score || 0), maxScore: Number(s.maxScore || 0) })) }));
             parsedOk = true;
             console.log(`Consensus: 1/${CONSENSUS_CALLS} succeeded (low confidence)`);
             break modelTierLoop;
           }
+
+          // ── Capture every member's scores for the evaluation log (G1) ──
+          consensusMemberScores = successful.map((r) => ({
+            total: Math.round(r.scores.reduce((sum: number, s: any) => sum + Number(s.score || 0), 0) * 2) / 2,
+            aggregation: CONSENSUS_MODE,
+            scores: r.scores.map((s: any) => ({ criterionName: s.criterionName, score: Number(s.score || 0), maxScore: Number(s.maxScore || 0) })),
+          }));
 
           // ── Median scoring per criterion ──
           const criteriaCount = successful[0].scores.length;
@@ -1528,7 +1566,31 @@ export async function POST(request: NextRequest) {
             Math.abs(total - medianTotal) < Math.abs(totals[best] - medianTotal) ? idx : best
           , 0);
 
-          assessment = successful[bestIdx];
+          if (CONSENSUS_MODE === 'per-criterion-median') {
+            // ── True per-criterion median synthesis (G10) ──────────────────
+            // Each criterion's score is the median of that criterion's scores
+            // across the successful parallel calls, rounded back to the 0.5
+            // grading grid. Textual fields stay from the member closest to
+            // the median total; downstream deterministic normalization still
+            // applies (clamping, off-topic caps, score floors).
+            const medianForCriterion = (idx: number): number => {
+              const values = successful
+                .map(r => Number(r.scores[idx]?.score ?? 0))
+                .sort((a, b) => a - b);
+              const mid = Math.floor(values.length / 2);
+              const raw = values.length % 2 === 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+              return Math.round(raw * 2) / 2;
+            };
+            assessment = successful[bestIdx];
+            assessment.scores = assessment.scores.map((s: any, i: number) => ({
+              ...s,
+              score: medianForCriterion(i),
+            }));
+            console.log(`Consensus aggregation: per-criterion median (${successful.length} members)`);
+          } else {
+            assessment = successful[bestIdx];
+          }
+          assessment.consensusAggregation = CONSENSUS_MODE;
           usedModelName = modelName;
 
           // ── Confidence rating based on score spread ──
@@ -1546,6 +1608,7 @@ export async function POST(request: NextRequest) {
         } else {
           // ── Single call (AI Studio / legacy fallback) ─────────────────────
           assessment = await callModel(modelName);
+          assessment.consensusAggregation = 'single-call';
           usedModelName = modelName;
           consensusConfidence = null;
           parsedOk = true;
@@ -1732,6 +1795,57 @@ export async function POST(request: NextRequest) {
     let overallFeedback = clean(assessment.overallFeedback);
     if (!overallFeedback) overallFeedback = 'No overall feedback provided.';
 
+    // ── Benchmark instrumentation (G1/G8): server-side evaluation logging ──
+    const latencyMs = Date.now() - assessStartedAt;
+    const usage = usageAgg.calls > 0
+      ? {
+          promptTokens: usageAgg.promptTokens,
+          outputTokens: usageAgg.outputTokens,
+          totalTokens: usageAgg.totalTokens,
+          modelCalls: usageAgg.calls,
+        }
+      : null;
+
+    if (isEvalLogEnabled()) {
+      await logEvaluationRun({
+        runId: randomUUID(),
+        batchId: typeof body.batchId === 'string' ? body.batchId : null,
+        essayId: typeof body.essayId === 'string' ? body.essayId : null,
+        repetition: Number.isInteger(body.repetition) ? Number(body.repetition) : null,
+        mode: 'assess',
+        courseCode: courseCode ?? null,
+        writingType: writingType ?? null,
+        modelId: usedModelName,
+        authMode: useVertexAI ? 'vertex_adc' : useVertexExpress ? 'vertex_express' : 'ai_studio',
+        rubricVersion: RUBRIC_VERSION_ID,
+        promptHash,
+        decoding: {
+          temperature: 0,
+          topP: (useVertexAI || useVertexExpress) ? 0 : 1,
+          topK: (useVertexAI || useVertexExpress) ? 1 : null,
+          seed: (useVertexAI || useVertexExpress) ? FIXED_SEED : null,
+          maxOutputTokens: 8192,
+          responseSchema: true,
+          consensusCalls: CONSENSUS_CALLS,
+          consensusMode: CONSENSUS_MODE,
+        },
+        latencyMs,
+        promptTokens: usage?.promptTokens ?? null,
+        outputTokens: usage?.outputTokens ?? null,
+        totalTokens: usage?.totalTokens ?? null,
+        consensusMembers: consensusMemberScores,
+        response: {
+          scores: assessment.scores,
+          totalScore,
+          maxScore,
+          percentage,
+          overallFeedback,
+          wordCount,
+          offTopicClassification: offTopicClass || 'on-topic',
+        },
+      });
+    }
+
     return NextResponse.json({
       success: true,
       assessment: {
@@ -1745,11 +1859,19 @@ export async function POST(request: NextRequest) {
         offTopicClassification: offTopicClass || 'on-topic',
         modelUsed: usedModelName,
         consensusConfidence,
+        consensusAggregation: assessment.consensusAggregation || CONSENSUS_MODE,
         vertexAI: useVertexAI || useVertexExpress,
         vertexLocation: (useVertexAI || useVertexExpress) ? vertexLocation : null,
         authMode: useVertexAI ? 'vertex_adc' : useVertexExpress ? 'vertex_express' : 'ai_studio',
         createdAt: new Date().toISOString(),
-      }
+      },
+      usage,
+      meta: {
+        rubricVersion: RUBRIC_VERSION_ID,
+        modelUsed: usedModelName,
+        latencyMs,
+        consensusMode: CONSENSUS_MODE,
+      },
     });
   } catch (error) {
     console.error('Assessment error:', error);

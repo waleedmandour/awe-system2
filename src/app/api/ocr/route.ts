@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, HarmCategory, HarmBlockThreshold } from '@google/genai';
+import { randomUUID } from 'crypto';
+import { logEvaluationRun, isEvalLogEnabled } from '@/lib/eval-logger';
+import { RUBRIC_VERSION_ID } from '@/lib/prompt-version';
 
 // IMPORTANT: This prevents Vercel from timing out the OCR process
 export const maxDuration = 60;
@@ -109,7 +112,11 @@ export async function POST(request: NextRequest) {
       ai = new GoogleGenAI({ apiKey: legacyApiKey });
     }
 
-    return await performGeminiOCR(processedImages, ai);
+    return await performGeminiOCR(processedImages, ai, {
+      batchId: body.batchId,
+      essayId: body.essayId,
+      repetition: body.repetition,
+    });
   } catch (error) {
     console.error('OCR processing error:', error);
     return NextResponse.json(
@@ -232,8 +239,9 @@ function cleanExtractedText(raw: string): string {
 // This is the optimal approach: Gemini receives ALL images at once with a
 // clear ordering instruction, so it naturally concatenates the text in the
 // correct page order without duplication or reordering issues.
-async function performGeminiOCR(images: { base64: string; mimeType: string }[], ai: any) {
+async function performGeminiOCR(images: { base64: string; mimeType: string }[], ai: any, batchMeta: Record<string, any> | null = null) {
   try {
+    const ocrStartedAt = Date.now();
     // Build parts array: all images first, then the OCR prompt
     const imageParts = images.map((img) => ({
       inlineData: { data: img.base64, mimeType: img.mimeType }
@@ -311,6 +319,25 @@ async function performGeminiOCR(images: { base64: string; mimeType: string }[], 
 
     const extractedText = cleanExtractedText(rawText);
     const wordCount = extractedText.split(/\s+/).filter(Boolean).length;
+    const usageMeta = (result as any)?.usageMetadata || null;
+
+    // ── Benchmark instrumentation (G1/G8): evaluation logging for OCR runs ──
+    if (isEvalLogEnabled()) {
+      await logEvaluationRun({
+        runId: randomUUID(),
+        batchId: batchMeta?.batchId ?? null,
+        essayId: batchMeta?.essayId ?? null,
+        repetition: Number.isInteger(batchMeta?.repetition) ? Number(batchMeta?.repetition) : null,
+        mode: 'ocr',
+        modelId: 'gemini-3.8-flash',
+        rubricVersion: RUBRIC_VERSION_ID,
+        latencyMs: Date.now() - ocrStartedAt,
+        promptTokens: usageMeta ? Number(usageMeta.promptTokenCount) || null : null,
+        outputTokens: usageMeta ? Number(usageMeta.candidatesTokenCount) || null : null,
+        totalTokens: usageMeta ? Number(usageMeta.totalTokenCount) || null : null,
+        response: { text: extractedText, wordCount, pageCount: images.length, method: 'gemini' },
+      });
+    }
 
     return NextResponse.json({
       success: true,
@@ -319,6 +346,18 @@ async function performGeminiOCR(images: { base64: string; mimeType: string }[], 
       confidence: 0.85,
       method: 'gemini',
       pageCount: images.length,
+      usage: usageMeta
+        ? {
+            promptTokens: Number(usageMeta.promptTokenCount) || null,
+            outputTokens: Number(usageMeta.candidatesTokenCount) || null,
+            totalTokens: Number(usageMeta.totalTokenCount) || null,
+          }
+        : null,
+      meta: {
+        rubricVersion: RUBRIC_VERSION_ID,
+        modelUsed: 'gemini-3.8-flash',
+        latencyMs: Date.now() - ocrStartedAt,
+      },
     });
   } catch (error) {
     console.error('Gemini OCR error:', error);

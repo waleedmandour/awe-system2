@@ -22,6 +22,24 @@ export const config = {
 };
 
 export async function middleware(request: NextRequest) {
+  // ── Research access path (G11): scripted benchmark runs ───────────────────
+  // When RESEARCH_TOKEN is configured, requests presenting it as an
+  // `Authorization: Bearer` token (or `x-research-token` header) bypass the
+  // cookie session so the offline batch harness
+  // (scripts/eval/run-batch.mjs) can drive /api/assess and /api/ocr without
+  // a browser. Browser clients never send this header, so human users are
+  // unaffected; without the env var the bypass does not exist at all.
+  const researchToken = process.env.RESEARCH_TOKEN;
+  if (researchToken) {
+    const authHeader = request.headers.get('authorization');
+    const presented = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : request.headers.get('x-research-token')?.trim() || null;
+    if (presented && constantTimeEquals(presented, researchToken)) {
+      return NextResponse.next();
+    }
+  }
+
   // ── Check LTI session auth ─────────────────────────────────────────────
   const ltiSession = request.cookies.get('awe-lti-session')?.value;
   if (ltiSession) {
@@ -115,4 +133,17 @@ function base64UrlToArrayBuffer(base64url: string): ArrayBuffer {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes.buffer;
+}
+
+// ─── Constant-time string comparison (edge-safe) ────────────────────────────
+// Middleware runs on the edge runtime where Node's crypto.timingSafeEqual is
+// unavailable; this XOR-folding comparison avoids leaking token contents via
+// early-return timing while staying dependency-free.
+function constantTimeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
 }
