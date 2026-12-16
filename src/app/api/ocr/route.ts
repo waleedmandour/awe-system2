@@ -3,6 +3,7 @@ import { GoogleGenAI, HarmCategory, HarmBlockThreshold } from '@google/genai';
 import { randomUUID } from 'crypto';
 import { logEvaluationRun, isEvalLogEnabled } from '@/lib/eval-logger';
 import { RUBRIC_VERSION_ID } from '@/lib/prompt-version';
+import { genaiHttpOptions } from '@/lib/genai-options';
 
 // IMPORTANT: This prevents Vercel from timing out the OCR process
 export const maxDuration = 60;
@@ -105,11 +106,11 @@ export async function POST(request: NextRequest) {
 
     let ai: any;
     if (useVertexExpress) {
-      ai = new GoogleGenAI({ vertexai: true, apiKey: vertexApiKey });
+      ai = new GoogleGenAI({ vertexai: true, apiKey: vertexApiKey, httpOptions: genaiHttpOptions() });
     } else if (useVertexAI) {
-      ai = new GoogleGenAI({ vertexai: true, project: vertexProject, location: vertexLocation });
+      ai = new GoogleGenAI({ vertexai: true, project: vertexProject, location: vertexLocation, httpOptions: genaiHttpOptions() });
     } else {
-      ai = new GoogleGenAI({ apiKey: legacyApiKey });
+      ai = new GoogleGenAI({ apiKey: legacyApiKey, httpOptions: genaiHttpOptions() });
     }
 
     return await performGeminiOCR(processedImages, ai, {

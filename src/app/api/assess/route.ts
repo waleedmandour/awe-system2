@@ -3,6 +3,7 @@ import { GoogleGenAI, Type, HarmCategory, HarmBlockThreshold } from '@google/gen
 import { createHash, randomUUID } from 'crypto';
 import { logEvaluationRun, isEvalLogEnabled } from '@/lib/eval-logger';
 import { RUBRIC_VERSION_ID } from '@/lib/prompt-version';
+import { genaiHttpOptions } from '@/lib/genai-options';
 
 // IMPORTANT: Vercel Hobby plan ($20/mo) allows maxDuration = 60.
 // On the FREE tier, Vercel caps serverless functions at 10 seconds regardless of this setting.
@@ -1260,6 +1261,7 @@ export async function POST(request: NextRequest) {
       ai = new GoogleGenAI({
         vertexai: true,
         apiKey: vertexApiKey,
+        httpOptions: genaiHttpOptions(),
       });
       console.log('Vertex AI (Express) initialized: using API key, global endpoint');
     } else if (useVertexAI) {
@@ -1268,11 +1270,12 @@ export async function POST(request: NextRequest) {
         vertexai: true,
         project: vertexProject,
         location: vertexLocation,
+        httpOptions: genaiHttpOptions(),
       });
       console.log(`Vertex AI (ADC) initialized: project=${vertexProject}, location=${vertexLocation}`);
     } else {
       // AI Studio (legacy): apiKey only, no vertexai flag
-      ai = new GoogleGenAI({ apiKey: legacyApiKey });
+      ai = new GoogleGenAI({ apiKey: legacyApiKey, httpOptions: genaiHttpOptions() });
       console.log('AI Studio mode (legacy): using GEMINI_API_KEY');
     }
 
